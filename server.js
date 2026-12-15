@@ -242,7 +242,13 @@ async function executeCommand(command) {
       if (step.action === "focus_app") {
         state.status = `${prefix} Focusing ${step.target}...`;
         const r = await runHelper("focus_app", { target: step.target });
-        if (!r.ok) throw new Error(r.message);
+        if (!r.ok) {
+          const resolved = resolveAppTarget(step.target, config);
+          state.status = `${prefix} ${step.target} not open, launching...`;
+          const openRes = await runHelper("open_app", { target: resolved });
+          if (!openRes.ok) throw new Error(openRes.message);
+          await sleep(900);
+        }
         continue;
       }
 

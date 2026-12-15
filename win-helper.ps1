@@ -430,6 +430,25 @@ switch ($Action) {
         Write-JsonResult $true "Window $op"
     }
 
+    "speak" {
+        $text = ([string]$data.text).Trim()
+        if ([string]::IsNullOrWhiteSpace($text)) {
+            Write-JsonResult $false "Nothing to speak"
+            exit 0
+        }
+        Add-Type -AssemblyName System.Speech
+        $synth = New-Object System.Speech.Synthesis.SpeechSynthesizer
+        try {
+            $zira = $synth.GetInstalledVoices() | Where-Object { $_.Enabled -and $_.VoiceInfo.Name -like "*Zira*" } | Select-Object -First 1
+            if ($zira) { $synth.SelectVoice($zira.VoiceInfo.Name) }
+            $synth.Rate = 1
+            $synth.Speak($text)
+            Write-JsonResult $true "Spoke reply"
+        } finally {
+            $synth.Dispose()
+        }
+    }
+
     "listen_once" {
         Add-Type -AssemblyName System.Speech
         $recognizer = New-Object System.Speech.Recognition.SpeechRecognitionEngine

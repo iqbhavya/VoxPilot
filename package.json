@@ -1,0 +1,10 @@
+{
+  "name": "voice-companion",
+  "version": "0.1.0",
+  "description": "Low-latency local AI companion for Windows Voice Access using Ollama and Windows UI Automation",
+  "main": "server.js",
+  "type": "module",
+  "scripts": {
+    "start": "node server.js"
+  }
+}

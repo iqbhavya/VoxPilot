@@ -1,0 +1,28 @@
+{
+  "ollamaUrl": "http://localhost:11434",
+  "plannerModel": "llama3.2:3b",
+  "visionModel": "",
+  "serverPort": 3847,
+  "confirmDestructive": true,
+  "appAliases": {
+    "notepad": "notepad.exe",
+    "calculator": "calc.exe",
+    "calc": "calc.exe",
+    "paint": "mspaint.exe",
+    "explorer": "explorer.exe",
+    "file explorer": "explorer.exe",
+    "settings": "ms-settings:",
+    "windows settings": "ms-settings:",
+    "terminal": "wt.exe",
+    "powershell": "powershell.exe",
+    "cmd": "cmd.exe",
+    "chrome": "chrome.exe",
+    "edge": "msedge.exe",
+    "msedge": "msedge.exe",
+    "vscode": "code",
+    "vs code": "code",
+    "visual studio code": "code",
+    "spotify": "spotify:",
+    "task manager": "taskmgr.exe"
+  }
+}

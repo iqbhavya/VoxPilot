@@ -65,8 +65,8 @@ if (-not ("HotkeyWindow" -as [type])) {
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Suzy"
-        Width="760"
-        Height="104"
+        Width="780"
+        SizeToContent="Height"
         WindowStyle="None"
         AllowsTransparency="True"
         Background="Transparent"
@@ -120,6 +120,7 @@ if (-not ("HotkeyWindow" -as [type])) {
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
             </Grid.RowDefinitions>
 
             <!-- Top Row: Cute Suzy Badge + Input + Pill Buttons -->
@@ -127,6 +128,7 @@ if (-not ("HotkeyWindow" -as [type])) {
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="Auto"/>
@@ -189,6 +191,22 @@ if (-not ("HotkeyWindow" -as [type])) {
                         ToolTip="Focus Suzy &amp; start Win+H Voice Typing"/>
 
                 <Button Grid.Column="3"
+                        Name="VoiceBtn"
+                        Style="{StaticResource PillButton}"
+                        Content="Voice"
+                        Width="62"
+                        Height="34"
+                        Margin="8,0,0,0"
+                        Background="#2D264A"
+                        Foreground="#F9A8D4"
+                        BorderBrush="#55EC4899"
+                        BorderThickness="1"
+                        FontSize="12.5"
+                        FontWeight="SemiBold"
+                        Cursor="Hand"
+                        ToolTip="Toggle Suzy spoken voice replies"/>
+
+                <Button Grid.Column="4"
                         Name="RunBtn"
                         Style="{StaticResource PillButton}"
                         Content="Run"
@@ -208,7 +226,7 @@ if (-not ("HotkeyWindow" -as [type])) {
                     </Button.Background>
                 </Button>
 
-                <Button Grid.Column="4"
+                <Button Grid.Column="5"
                         Name="CloseBtn"
                         Style="{StaticResource PillButton}"
                         Content="×"
@@ -224,8 +242,25 @@ if (-not ("HotkeyWindow" -as [type])) {
                         ToolTip="Close Suzy"/>
             </Grid>
 
+            <!-- Expandable Cute Chat Reply Bubble -->
+            <Border Grid.Row="1"
+                    Name="ReplyBubble"
+                    Visibility="Collapsed"
+                    Background="#231E3B"
+                    BorderBrush="#44EC4899"
+                    BorderThickness="1"
+                    CornerRadius="14"
+                    Padding="12,8"
+                    Margin="44,8,4,2">
+                <TextBlock Name="ReplyText"
+                           Text=""
+                           Foreground="#F3E8FF"
+                           FontSize="13"
+                           TextWrapping="Wrap"/>
+            </Border>
+
             <!-- Bottom Row: Status + Latency -->
-            <Grid Grid.Row="1" Margin="44,6,4,0">
+            <Grid Grid.Row="2" Margin="44,6,4,0">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="Auto"/>
@@ -255,13 +290,16 @@ $window = [Windows.Markup.XamlReader]::Load($reader)
 # Position near bottom center of primary screen
 $workArea = [System.Windows.SystemParameters]::WorkArea
 $window.Left = ($workArea.Width - $window.Width) / 2 + $workArea.Left
-$window.Top = $workArea.Bottom - $window.Height - 24
+$window.Top = $workArea.Bottom - 130
 
 $dragHandle = $window.FindName("DragHandle")
 $commandBox = $window.FindName("CommandBox")
 $micBtn = $window.FindName("MicBtn")
+$voiceBtn = $window.FindName("VoiceBtn")
 $runBtn = $window.FindName("RunBtn")
 $closeBtn = $window.FindName("CloseBtn")
+$replyBubble = $window.FindName("ReplyBubble")
+$replyText = $window.FindName("ReplyText")
 $statusText = $window.FindName("StatusText")
 $metricsText = $window.FindName("MetricsText")
 
@@ -307,6 +345,21 @@ $timer.Add_Tick({
         }
         if ($st.metrics) {
             $metricsText.Text = $st.metrics
+        }
+        if ($st.reply -and -not [string]::IsNullOrWhiteSpace([string]$st.reply)) {
+            $replyText.Text = "✿ Suzy: $($st.reply)"
+            $replyBubble.Visibility = [System.Windows.Visibility]::Visible
+        } else {
+            $replyBubble.Visibility = [System.Windows.Visibility]::Collapsed
+        }
+        if ($null -ne $st.voiceEnabled) {
+            if ([bool]$st.voiceEnabled) {
+                $voiceBtn.Content = "Voice"
+                $voiceBtn.Opacity = 1.0
+            } else {
+                $voiceBtn.Content = "Muted"
+                $voiceBtn.Opacity = 0.55
+            }
         }
         $script:isRunning = [bool]$st.running
         if ($script:isRunning) {
@@ -375,6 +428,12 @@ function Start-VoiceTypingInBox {
 
 $micBtn.Add_Click({
     Start-VoiceTypingInBox
+})
+
+$voiceBtn.Add_Click({
+    try {
+        Invoke-ApiAsync -Method "POST" -Path "/voice" -Body "{}" -TimeoutMs 1500 | Out-Null
+    } catch {}
 })
 
 # Lightweight wake-word listener ("Suzy" / "Hey Suzy" to focus, "Suzy run" to execute)

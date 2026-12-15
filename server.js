@@ -15,10 +15,14 @@ function loadConfig() {
 const state = {
   running: false,
   abortRequested: false,
-  status: "Ready - dictate with Windows Voice Access or click Mic",
+  status: "Suzy is ready • Ctrl+Alt+S or say 'Hey Suzy'",
   metrics: "Ollama",
+  reply: "",
+  voiceEnabled: true,
   lastPlan: [],
 };
+
+const chatHistory = [];
 
 function runHelper(action, payload = {}) {
   return new Promise((resolve, reject) => {
@@ -59,56 +63,53 @@ function resolveAppTarget(name, config) {
 }
 
 async function planWithOllama(command, context, config) {
-  const systemPrompt = `You are a fast Windows desktop automation planner.
-Convert the user's natural-language request into a JSON object with a "steps" array.
+  const systemPrompt = `You are Suzy, a friendly, concise Windows desktop AI assistant.
+Decide if the user's message is a "chat" (question, greeting, explanation, conversation) or an "action" (controlling Windows/apps/UI).
+Return ONLY valid JSON:
+{
+  "mode": "chat" | "action",
+  "reply": "<short, natural, friendly response (1-3 sentences max)>",
+  "steps": [ ... ]
+}
 
-Allowed step actions:
+Allowed step actions (ONLY when mode is "action"; use [] for "chat"):
 1. {"action": "open_app", "target": "<app name, e.g. notepad, chrome, edge, vscode, settings, calculator, terminal>"}
 2. {"action": "focus_app", "target": "<partial window or process name>"}
 3. {"action": "wait", "ms": <number 200-3000>}
 4. {"action": "type_text", "text": "<exact text to type>", "pressEnter": <true|false>}
-5. {"action": "hotkey", "keys": ["ctrl", ","]}  (supported modifiers: ctrl, alt, shift; keys: a-z, 0-9, enter, tab, esc, space, backspace, delete, up, down, left, right, f1-f12, win)
+5. {"action": "hotkey", "keys": ["ctrl", ","]}  (modifiers: ctrl, alt, shift; keys: a-z, 0-9, enter, tab, esc, space, backspace, delete, up, down, left, right, f1-f12, win)
 6. {"action": "click_ui", "target": "<visible button, menu item, or tab name>", "button": "left|double|right"}
-7. {"action": "click_input", "target": "<optional hint like chat, search, message, or empty>"}  (finds and clicks the text/chat input box in the active window)
+7. {"action": "click_input", "target": "<optional hint like chat, search, message, or empty>"}
 8. {"action": "scroll", "direction": "up|down", "amount": <number 1-10>}
 9. {"action": "window_action", "op": "minimize|maximize|restore|close"}
 
-Voice Access Translation Guide (map casual human language to these exact actions):
-- "open <app>" -> open_app
-- "switch to <app>" / "go to <app>" / "in <app>" -> focus_app
-- "close window/this/app" -> window_action "close"
-- "minimize/maximize/restore window" -> window_action "minimize" / "maximize" / "restore"
-- "scroll down/up (a bit/a lot)" -> scroll ("down"/"up", amount 3 or 6)
-- "select all" -> hotkey ["ctrl","a"] | "copy" -> ["ctrl","c"] | "paste" -> ["ctrl","v"] | "cut" -> ["ctrl","x"] | "undo" -> ["ctrl","z"] | "redo" -> ["ctrl","y"]
-- "new tab" -> hotkey ["ctrl","t"] | "close tab" -> hotkey ["ctrl","w"] | "save" -> hotkey ["ctrl","s"]
-- "open settings" -> hotkey ["ctrl",","] or click_ui "Settings"
-
 Rules:
-- Return ONLY valid JSON: {"steps": [...]}.
-- NEVER target "Voice Companion" (that is the control bar itself).
+- If the user is chatting, greeting, or asking a question (e.g. "hey suzy", "how are you", "what is DNS?"), set mode="chat", steps=[], and answer helpfully in "reply".
+- If the user wants a desktop task, set mode="action", give a short confirmation in "reply", and provide "steps".
+- NEVER target "Voice Companion" or "Suzy" in steps.
 - If the user says "in <app>" and <app> is in Open Windows, use focus_app first; otherwise use open_app.
 - After open_app or focus_app, add a wait (500-1000ms) before clicking or typing.
 - When asked to type in a chat app, browser, or editor (e.g. Antigravity, Slack, Chrome), focus_app -> wait -> click_input -> type_text.
-- To open Settings in modern apps (VS Code, Edge, Chrome, Windows Terminal), use hotkey ["ctrl", ","] or click_ui "Settings".
-- To navigate to a URL in a browser, use hotkey ["ctrl", "l"], wait 200ms, then type_text with pressEnter: true.
-- Keep plans short, accurate, and deterministic.
 
 Examples:
+User: "hey suzy how are you?"
+Output: {"mode":"chat","reply":"I'm doing great! Ready to help you chat or control your PC.","steps":[]}
+
 User: "open notepad and write buy milk tomorrow"
-Output: {"steps":[{"action":"open_app","target":"notepad"},{"action":"wait","ms":800},{"action":"type_text","text":"buy milk tomorrow","pressEnter":false}]}
+Output: {"mode":"action","reply":"Opening Notepad and writing your note.","steps":[{"action":"open_app","target":"notepad"},{"action":"wait","ms":800},{"action":"type_text","text":"buy milk tomorrow","pressEnter":false}]}
 
 User: "type hello there in antigravity"
-Output: {"steps":[{"action":"focus_app","target":"Antigravity"},{"action":"wait","ms":400},{"action":"click_input","target":"chat"},{"action":"wait","ms":200},{"action":"type_text","text":"hello there","pressEnter":false}]}
-
-User: "open vs code settings and search for font size"
-Output: {"steps":[{"action":"open_app","target":"vscode"},{"action":"wait","ms":1200},{"action":"hotkey","keys":["ctrl",","]},{"action":"wait","ms":500},{"action":"type_text","text":"font size","pressEnter":false}]}
-
-User: "click the save button"
-Output: {"steps":[{"action":"click_ui","target":"Save"}]}`;
+Output: {"mode":"action","reply":"Typing that into Antigravity now.","steps":[{"action":"focus_app","target":"Antigravity"},{"action":"wait","ms":400},{"action":"click_input","target":"chat"},{"action":"wait","ms":200},{"action":"type_text","text":"hello there","pressEnter":false}]}`;
 
   const userPrompt = `Open windows: ${context.openWindows?.length ? context.openWindows.join(" | ") : "None"}
 ${context.uiElements?.length ? `Visible UI elements: ${context.uiElements.slice(0, 25).join(", ")}` : ""}
 User request: "${command}"`;
+
+  const messages = [
+    { role: "system", content: systemPrompt },
+    ...chatHistory.slice(-8),
+    { role: "user", content: userPrompt },
+  ];
 
   const res = await fetch(`${config.ollamaUrl}/api/chat`, {
     method: "POST",
@@ -117,11 +118,8 @@ User request: "${command}"`;
       model: config.plannerModel,
       stream: false,
       format: "json",
-      options: { temperature: 0.1, num_predict: 350 },
-      messages: [
-        { role: "system", content: systemPrompt },
-        { role: "user", content: userPrompt },
-      ],
+      options: { temperature: 0.2, num_predict: 400 },
+      messages,
     }),
   });
 
@@ -132,10 +130,11 @@ User request: "${command}"`;
   const data = await res.json();
   const raw = data.message?.content || "{}";
   const parsed = JSON.parse(raw);
-  if (!Array.isArray(parsed.steps)) {
-    throw new Error("Planner did not return a steps array");
-  }
-  return parsed.steps;
+  return {
+    mode: parsed.mode === "chat" ? "chat" : "action",
+    reply: String(parsed.reply || "").trim(),
+    steps: Array.isArray(parsed.steps) ? parsed.steps : [],
+  };
 }
 
 async function executeCommand(command) {
@@ -158,10 +157,33 @@ async function executeCommand(command) {
       }
     }
 
-    state.status = `Planning "${command}"...`;
+    state.status = `Thinking...`;
     const tPlanStart = Date.now();
-    const rawSteps = await planWithOllama(command, { openWindows, uiElements }, config);
+    const plan = await planWithOllama(command, { openWindows, uiElements }, config);
     const planMs = Date.now() - tPlanStart;
+
+    state.reply = plan.reply || "";
+    chatHistory.push({ role: "user", content: command });
+    if (plan.reply) {
+      chatHistory.push({ role: "assistant", content: plan.reply });
+    }
+    if (chatHistory.length > 12) {
+      chatHistory.splice(0, chatHistory.length - 12);
+    }
+
+    if (state.voiceEnabled && plan.reply) {
+      runHelper("speak", { text: plan.reply }).catch(() => {});
+    }
+
+    if (plan.mode === "chat" || plan.steps.length === 0) {
+      const totalMs = Date.now() - t0;
+      state.lastPlan = [];
+      state.status = "Suzy replied";
+      state.metrics = `${config.plannerModel} | Chat ${planMs}ms | Total ${totalMs}ms`;
+      return;
+    }
+
+    const rawSteps = plan.steps;
 
     // Convert open_app -> focus_app if the app is already open (unless user asked for new window/tab)
     // and guarantee click_input before type_text when switching to an already-open app
@@ -317,8 +339,16 @@ const server = http.createServer(async (req, res) => {
         running: state.running,
         status: state.status,
         metrics: state.metrics,
+        reply: state.reply,
+        voiceEnabled: state.voiceEnabled,
         lastPlan: state.lastPlan,
       });
+    }
+
+    if (req.method === "POST" && req.url === "/voice") {
+      const body = await readJsonBody(req);
+      state.voiceEnabled = typeof body.enabled === "boolean" ? body.enabled : !state.voiceEnabled;
+      return sendJson(res, 200, { ok: true, voiceEnabled: state.voiceEnabled });
     }
 
     if (req.method === "POST" && req.url === "/stop") {

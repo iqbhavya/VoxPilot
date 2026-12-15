@@ -27,6 +27,9 @@ public class Win32Helper {
     public static extern bool SetForegroundWindow(IntPtr hWnd);
 
     [DllImport("user32.dll")]
+    public static extern bool BringWindowToTop(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
     public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
 
     [DllImport("user32.dll")]
@@ -42,8 +45,19 @@ public class Win32Helper {
     public const uint MOUSEEVENTF_LEFTUP = 0x0004;
     public const uint MOUSEEVENTF_RIGHTDOWN = 0x0008;
     public const uint MOUSEEVENTF_RIGHTUP = 0x0010;
+    public const uint MOUSEEVENTF_WHEEL = 0x0800;
     public const uint KEYEVENTF_KEYUP = 0x0002;
     public const int SW_RESTORE = 9;
+    public const int SW_MINIMIZE = 6;
+    public const int SW_MAXIMIZE = 3;
+
+    [DllImport("user32.dll")]
+    public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+    public const uint WM_CLOSE = 0x0010;
+
+    public static void Scroll(int delta) {
+        mouse_event(MOUSEEVENTF_WHEEL, 0, 0, (uint)delta, UIntPtr.Zero);
+    }
 
     public static void LeftClick(int x, int y) {
         SetCursorPos(x, y);
@@ -168,14 +182,18 @@ switch ($Action) {
     }
 
     "focus_app" {
-        $query = [string]$data.target
+        $query = ([string]$data.target).Trim()
+        $queryNoSpace = ($query -replace '\s+', '').ToLower()
         $procs = Get-Process | Where-Object {
-            $_.MainWindowHandle -ne 0 -and (
-                $_.ProcessName -like "*$query*" -or $_.MainWindowTitle -like "*$query*"
-            )
+            if ($_.MainWindowHandle -eq 0 -or $_.MainWindowTitle -in @("Voice Companion", "Suzy")) { return $false }
+            $pName = ($_.ProcessName -replace '\s+', '').ToLower()
+            $wTitle = ($_.MainWindowTitle -replace '\s+', '').ToLower()
+            $_.ProcessName -like "*$query*" -or $_.MainWindowTitle -like "*$query*" -or
+            ($queryNoSpace.Length -ge 3 -and ($pName -like "*$queryNoSpace*" -or $wTitle -like "*$queryNoSpace*"))
         } | Select-Object -First 1
         if ($procs) {
             [Win32Helper]::ShowWindow($procs.MainWindowHandle, [Win32Helper]::SW_RESTORE) | Out-Null
+            [Win32Helper]::BringWindowToTop($procs.MainWindowHandle) | Out-Null
             [Win32Helper]::SetForegroundWindow($procs.MainWindowHandle) | Out-Null
             Write-JsonResult $true "Focused $($procs.MainWindowTitle)"
         } else {
@@ -254,7 +272,12 @@ switch ($Action) {
         $r = $chosen.Current.BoundingRectangle
         $cx = [int]($r.X + ($r.Width / 2))
         $cy = [int]($r.Y + ($r.Height / 2))
-        [Win32Helper]::LeftClick($cx, $cy)
+        $btn = if ($data.button) { ([string]$data.button).ToLower() } else { "left" }
+        switch ($btn) {
+            "double" { [Win32Helper]::DoubleClick($cx, $cy) }
+            "right" { [Win32Helper]::RightClick($cx, $cy) }
+            default { [Win32Helper]::LeftClick($cx, $cy) }
+        }
         Write-JsonResult $true "Clicked '$($chosen.Current.Name)' at ($cx, $cy)" @{ x = $cx; y = $cy; name = $chosen.Current.Name }
     }
 
@@ -323,6 +346,88 @@ switch ($Action) {
         $sb = New-Object System.Text.StringBuilder 512
         [Win32Helper]::GetWindowText($hwnd, $sb, 512) | Out-Null
         Write-JsonResult $true "Active window" @{ title = $sb.ToString() }
+    }
+
+    "list_windows" {
+        $wins = Get-Process | Where-Object {
+            $_.MainWindowHandle -ne 0 -and
+            -not [string]::IsNullOrWhiteSpace($_.MainWindowTitle) -and
+            $_.MainWindowTitle -notin @("Voice Companion", "Suzy")
+        } | ForEach-Object {
+            "$($_.ProcessName): $($_.MainWindowTitle)"
+        } | Select-Object -Unique -First 15
+        Write-JsonResult $true "Open windows" @($wins)
+    }
+
+    "click_input" {
+        $hint = ([string]$data.target).Trim()
+        $hwnd = [Win32Helper]::GetForegroundWindow()
+        if ($hwnd -eq [IntPtr]::Zero) {
+            Write-JsonResult $false "No foreground window"
+            exit 0
+        }
+        $root = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
+        $cond = New-Object System.Windows.Automation.OrCondition(
+            (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Edit)),
+            (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Document))
+        )
+        $elements = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
+
+        $chosen = $null
+        $bestScore = -1
+        foreach ($el in $elements) {
+            try {
+                if ($el.Current.IsOffscreen -or -not $el.Current.IsEnabled) { continue }
+                $r = $el.Current.BoundingRectangle
+                if ($r.IsEmpty -or $r.Width -lt 20 -or $r.Height -lt 10) { continue }
+                $name = [string]$el.Current.Name
+                $score = [int]$r.Y
+                if (-not [string]::IsNullOrWhiteSpace($hint) -and $name.IndexOf($hint, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                    $score += 10000
+                }
+                if ($score -gt $bestScore) {
+                    $bestScore = $score
+                    $chosen = $el
+                }
+            } catch { }
+        }
+
+        if ($null -eq $chosen) {
+            Write-JsonResult $false "No text input box found in active window"
+            exit 0
+        }
+
+        $cr = $chosen.Current.BoundingRectangle
+        $cx = [int]($cr.X + ($cr.Width / 2))
+        $cy = [int]($cr.Y + ($cr.Height / 2))
+        [Win32Helper]::LeftClick($cx, $cy)
+        Write-JsonResult $true "Clicked input box '$($chosen.Current.Name)' at ($cx, $cy)" @{ x = $cx; y = $cy }
+    }
+
+    "scroll" {
+        $dir = ([string]$data.direction).ToLower().Trim()
+        $amount = if ($data.amount) { [int]$data.amount } else { 3 }
+        $delta = 120 * $amount
+        if ($dir -eq "down") { $delta = -$delta }
+        [Win32Helper]::Scroll($delta)
+        Write-JsonResult $true "Scrolled $dir"
+    }
+
+    "window_action" {
+        $op = ([string]$data.op).ToLower().Trim()
+        $hwnd = [Win32Helper]::GetForegroundWindow()
+        if ($hwnd -eq [IntPtr]::Zero) {
+            Write-JsonResult $false "No foreground window"
+            exit 0
+        }
+        switch ($op) {
+            "minimize" { [Win32Helper]::ShowWindow($hwnd, [Win32Helper]::SW_MINIMIZE) | Out-Null }
+            "maximize" { [Win32Helper]::ShowWindow($hwnd, [Win32Helper]::SW_MAXIMIZE) | Out-Null }
+            "restore"  { [Win32Helper]::ShowWindow($hwnd, [Win32Helper]::SW_RESTORE) | Out-Null }
+            "close"    { [Win32Helper]::PostMessage($hwnd, [Win32Helper]::WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null }
+            default    { Write-JsonResult $false "Unknown window_action: $op"; exit 0 }
+        }
+        Write-JsonResult $true "Window $op"
     }
 
     "listen_once" {

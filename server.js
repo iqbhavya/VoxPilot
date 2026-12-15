@@ -68,11 +68,27 @@ Allowed step actions:
 3. {"action": "wait", "ms": <number 200-3000>}
 4. {"action": "type_text", "text": "<exact text to type>", "pressEnter": <true|false>}
 5. {"action": "hotkey", "keys": ["ctrl", ","]}  (supported modifiers: ctrl, alt, shift; keys: a-z, 0-9, enter, tab, esc, space, backspace, delete, up, down, left, right, f1-f12, win)
-6. {"action": "click_ui", "target": "<visible button, menu item, or tab name>"}
+6. {"action": "click_ui", "target": "<visible button, menu item, or tab name>", "button": "left|double|right"}
+7. {"action": "click_input", "target": "<optional hint like chat, search, message, or empty>"}  (finds and clicks the text/chat input box in the active window)
+8. {"action": "scroll", "direction": "up|down", "amount": <number 1-10>}
+9. {"action": "window_action", "op": "minimize|maximize|restore|close"}
+
+Voice Access Translation Guide (map casual human language to these exact actions):
+- "open <app>" -> open_app
+- "switch to <app>" / "go to <app>" / "in <app>" -> focus_app
+- "close window/this/app" -> window_action "close"
+- "minimize/maximize/restore window" -> window_action "minimize" / "maximize" / "restore"
+- "scroll down/up (a bit/a lot)" -> scroll ("down"/"up", amount 3 or 6)
+- "select all" -> hotkey ["ctrl","a"] | "copy" -> ["ctrl","c"] | "paste" -> ["ctrl","v"] | "cut" -> ["ctrl","x"] | "undo" -> ["ctrl","z"] | "redo" -> ["ctrl","y"]
+- "new tab" -> hotkey ["ctrl","t"] | "close tab" -> hotkey ["ctrl","w"] | "save" -> hotkey ["ctrl","s"]
+- "open settings" -> hotkey ["ctrl",","] or click_ui "Settings"
 
 Rules:
 - Return ONLY valid JSON: {"steps": [...]}.
-- After open_app, always add a wait (700-1200ms) before typing, hotkeys, or clicking.
+- NEVER target "Voice Companion" (that is the control bar itself).
+- If the user says "in <app>" and <app> is in Open Windows, use focus_app first; otherwise use open_app.
+- After open_app or focus_app, add a wait (500-1000ms) before clicking or typing.
+- When asked to type in a chat app, browser, or editor (e.g. Antigravity, Slack, Chrome), focus_app -> wait -> click_input -> type_text.
 - To open Settings in modern apps (VS Code, Edge, Chrome, Windows Terminal), use hotkey ["ctrl", ","] or click_ui "Settings".
 - To navigate to a URL in a browser, use hotkey ["ctrl", "l"], wait 200ms, then type_text with pressEnter: true.
 - Keep plans short, accurate, and deterministic.
@@ -81,13 +97,16 @@ Examples:
 User: "open notepad and write buy milk tomorrow"
 Output: {"steps":[{"action":"open_app","target":"notepad"},{"action":"wait","ms":800},{"action":"type_text","text":"buy milk tomorrow","pressEnter":false}]}
 
+User: "type hello there in antigravity"
+Output: {"steps":[{"action":"focus_app","target":"Antigravity"},{"action":"wait","ms":400},{"action":"click_input","target":"chat"},{"action":"wait","ms":200},{"action":"type_text","text":"hello there","pressEnter":false}]}
+
 User: "open vs code settings and search for font size"
 Output: {"steps":[{"action":"open_app","target":"vscode"},{"action":"wait","ms":1200},{"action":"hotkey","keys":["ctrl",","]},{"action":"wait","ms":500},{"action":"type_text","text":"font size","pressEnter":false}]}
 
 User: "click the save button"
 Output: {"steps":[{"action":"click_ui","target":"Save"}]}`;
 
-  const userPrompt = `Active window: "${context.activeWindow || "Unknown"}"
+  const userPrompt = `Open windows: ${context.openWindows?.length ? context.openWindows.join(" | ") : "None"}
 ${context.uiElements?.length ? `Visible UI elements: ${context.uiElements.slice(0, 25).join(", ")}` : ""}
 User request: "${command}"`;
 
@@ -128,8 +147,8 @@ async function executeCommand(command) {
 
   const t0 = Date.now();
   try {
-    const winInfo = await runHelper("active_window");
-    const activeWindow = winInfo?.data?.title || "";
+    const winList = await runHelper("list_windows");
+    const openWindows = Array.isArray(winList?.data) ? winList.data : [];
 
     let uiElements = [];
     if (/\b(click|press|tap|select|button|tab|menu|settings)\b/i.test(command)) {
@@ -141,8 +160,38 @@ async function executeCommand(command) {
 
     state.status = `Planning "${command}"...`;
     const tPlanStart = Date.now();
-    const steps = await planWithOllama(command, { activeWindow, uiElements }, config);
+    const rawSteps = await planWithOllama(command, { openWindows, uiElements }, config);
     const planMs = Date.now() - tPlanStart;
+
+    // Convert open_app -> focus_app if the app is already open (unless user asked for new window/tab)
+    // and guarantee click_input before type_text when switching to an already-open app
+    const wantsNew = /\b(new window|new tab|another window)\b/i.test(command);
+    const norm = (str) => String(str || "").toLowerCase().replace(/\s+/g, "");
+    const steps = [];
+    let sawFocusApp = false;
+    let sawClickOrHotkey = false;
+    for (const s of rawSteps) {
+      let step = { ...s };
+      if (step.action === "open_app" && !wantsNew) {
+        const targetNorm = norm(step.target);
+        const alreadyOpen = openWindows.some((w) => norm(w).includes(targetNorm));
+        if (alreadyOpen && targetNorm.length >= 3) {
+          step.action = "focus_app";
+        }
+      }
+      if (step.action === "focus_app") {
+        sawFocusApp = true;
+        sawClickOrHotkey = false;
+      } else if (step.action === "click_input" || step.action === "click_ui" || step.action === "hotkey") {
+        sawClickOrHotkey = true;
+      } else if (step.action === "type_text" && sawFocusApp && !sawClickOrHotkey) {
+        steps.push({ action: "click_input", target: "chat" });
+        steps.push({ action: "wait", ms: 200 });
+        sawClickOrHotkey = true;
+      }
+      steps.push(step);
+    }
+
     state.lastPlan = steps;
 
     for (let i = 0; i < steps.length; i++) {
@@ -195,7 +244,34 @@ async function executeCommand(command) {
 
       if (step.action === "click_ui") {
         state.status = `${prefix} Clicking "${step.target}"...`;
-        const r = await runHelper("click_ui", { target: step.target });
+        const r = await runHelper("click_ui", {
+          target: step.target,
+          button: step.button || "left",
+        });
+        if (!r.ok) throw new Error(r.message);
+        continue;
+      }
+
+      if (step.action === "click_input") {
+        state.status = `${prefix} Focusing input box...`;
+        const r = await runHelper("click_input", { target: step.target || "" });
+        if (!r.ok) throw new Error(r.message);
+        continue;
+      }
+
+      if (step.action === "scroll") {
+        state.status = `${prefix} Scrolling ${step.direction || "down"}...`;
+        const r = await runHelper("scroll", {
+          direction: step.direction || "down",
+          amount: Number(step.amount) || 3,
+        });
+        if (!r.ok) throw new Error(r.message);
+        continue;
+      }
+
+      if (step.action === "window_action") {
+        state.status = `${prefix} Window ${step.op}...`;
+        const r = await runHelper("window_action", { op: step.op });
         if (!r.ok) throw new Error(r.message);
         continue;
       }
